@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">App Blocker</string>
+    <string name="accessibility_service_description">
+        Monitors which app is in the foreground and shows a block screen when a restricted app is opened.
+    </string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+        REQUIRED FOR FAMILYCONTROLS:
+        1. Apply for the entitlement at developer.apple.com > Account > Screen Time API
+        2. After approval, add this file to your Xcode target:
+           Xcode > Runner target > Build Settings > Code Signing Entitlements
+           Set to: Runner/AppBlockTest.entitlements
+        3. Add the frameworks in Xcode:
+           Runner target > Frameworks, Libraries > + > FamilyControls, ManagedSettings, DeviceActivity
+    -->
+    <key>com.apple.developer.family-controls</key>
+    <true/>
+</dict>
+</plist>
