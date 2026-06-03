@@ -12,27 +12,42 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final TabController _tabController;
 
   bool _hasUsagePerm = false;
   bool _hasAccessibilityPerm = false;
   bool _hasOverlayPerm = false;
+  bool _hasNotificationPerm = false;
+  bool _hasBatteryExemption = false;
   List<AppInfo> _installedApps = [];
   List<String> _blockedApps = [];
   bool _loading = false;
+
+  // Blocking only works when the detector (Accessibility) and the overlay are both granted.
+  bool get _blockingActive => _hasAccessibilityPerm && _hasOverlayPerm;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    WidgetsBinding.instance.addObserver(this);
     _checkPermissions();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tabController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Special grants can be revoked silently while backgrounded — re-validate on every resume.
+    if (state == AppLifecycleState.resumed) {
+      _checkPermissions();
+    }
   }
 
   Future<void> _checkPermissions() async {
@@ -41,14 +56,42 @@ class _HomeScreenState extends State<HomeScreen>
     final hasOverlay = Platform.isAndroid
         ? await Permission.systemAlertWindow.isGranted
         : true;
+    final hasNotification = Platform.isAndroid
+        ? await Permission.notification.isGranted
+        : true;
+    final hasBattery = Platform.isAndroid
+        ? await AppControlService.hasBatteryExemption()
+        : true;
     final blocked = await AppControlService.getBlockedApps();
     if (!mounted) return;
     setState(() {
       _hasUsagePerm = hasUsage;
       _hasAccessibilityPerm = hasA11y;
       _hasOverlayPerm = hasOverlay;
+      _hasNotificationPerm = hasNotification;
+      _hasBatteryExemption = hasBattery;
       _blockedApps = blocked;
     });
+    await _syncBlockingService();
+  }
+
+  // Keep the foreground service running only while blocking is actually possible.
+  Future<void> _syncBlockingService() async {
+    if (!Platform.isAndroid) return;
+    if (_blockingActive) {
+      await AppControlService.startBlockingService();
+    } else {
+      await AppControlService.stopBlockingService();
+    }
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    await Permission.notification.request();
+    await _checkPermissions();
+  }
+
+  Future<void> _requestBatteryExemption() async {
+    await AppControlService.requestBatteryExemption();
   }
 
   Future<void> _loadInstalledApps() async {
@@ -105,7 +148,12 @@ class _HomeScreenState extends State<HomeScreen>
             hasUsagePerm: _hasUsagePerm,
             hasAccessibilityPerm: _hasAccessibilityPerm,
             hasOverlayPerm: _hasOverlayPerm,
+            hasNotificationPerm: _hasNotificationPerm,
+            hasBatteryExemption: _hasBatteryExemption,
+            blockingActive: _blockingActive,
             onRefresh: _checkPermissions,
+            onRequestNotification: _requestNotificationPermission,
+            onRequestBattery: _requestBatteryExemption,
           ),
           _AppsTab(
             apps: _installedApps,
@@ -130,13 +178,23 @@ class _PermissionsTab extends StatelessWidget {
   final bool hasUsagePerm;
   final bool hasAccessibilityPerm;
   final bool hasOverlayPerm;
+  final bool hasNotificationPerm;
+  final bool hasBatteryExemption;
+  final bool blockingActive;
   final VoidCallback onRefresh;
+  final Future<void> Function() onRequestNotification;
+  final Future<void> Function() onRequestBattery;
 
   const _PermissionsTab({
     required this.hasUsagePerm,
     required this.hasAccessibilityPerm,
     required this.hasOverlayPerm,
+    required this.hasNotificationPerm,
+    required this.hasBatteryExemption,
+    required this.blockingActive,
     required this.onRefresh,
+    required this.onRequestNotification,
+    required this.onRequestBattery,
   });
 
   @override
@@ -144,6 +202,8 @@ class _PermissionsTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (Platform.isAndroid) _BlockingStatusBanner(active: blockingActive),
+        if (Platform.isAndroid) const SizedBox(height: 12),
         _PermissionTile(
           title: 'Usage Stats Access',
           subtitle: Platform.isAndroid
@@ -168,6 +228,20 @@ class _PermissionsTab extends StatelessWidget {
             subtitle: 'Required to show the block screen on top of apps',
             granted: hasOverlayPerm,
             onRequest: () => Permission.systemAlertWindow.request(),
+          ),
+          const SizedBox(height: 12),
+          _PermissionTile(
+            title: 'Post Notifications',
+            subtitle: 'Shows the ongoing service notification (Android 13+)',
+            granted: hasNotificationPerm,
+            onRequest: onRequestNotification,
+          ),
+          const SizedBox(height: 12),
+          _PermissionTile(
+            title: 'Ignore Battery Optimisation',
+            subtitle: 'Stops the system from killing the blocking service',
+            granted: hasBatteryExemption,
+            onRequest: onRequestBattery,
           ),
         ],
         if (Platform.isIOS) ...[
@@ -214,6 +288,55 @@ class _PermissionsTab extends StatelessWidget {
           label: const Text('Refresh Status'),
         ),
       ],
+    );
+  }
+}
+
+class _BlockingStatusBanner extends StatelessWidget {
+  final bool active;
+
+  const _BlockingStatusBanner({required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? Colors.green : Colors.red;
+    return Card(
+      color: color.withValues(alpha: 0.1),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Icon(
+              active ? Icons.verified_user : Icons.gpp_bad,
+              color: color,
+              size: 32,
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    active ? 'Blocking is active' : 'Blocking is currently inactive',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: color,
+                      fontSize: 16,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    active
+                        ? 'Accessibility and overlay are granted. Blocked apps will be stopped.'
+                        : 'Grant Accessibility Service and Display Over Other Apps below to enable blocking.',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

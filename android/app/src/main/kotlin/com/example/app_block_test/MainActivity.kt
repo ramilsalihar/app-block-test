@@ -1,11 +1,14 @@
 package com.example.app_block_test
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.app.usage.UsageStatsManager
@@ -58,6 +61,24 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "getBlockedApps" -> result.success(getBlockedApps())
+
+                "hasBatteryExemption" ->
+                    result.success(hasBatteryExemption())
+
+                "requestBatteryExemption" -> {
+                    requestBatteryExemption()
+                    result.success(null)
+                }
+
+                "startBlockingService" -> {
+                    AppBlockForegroundService.start(this)
+                    result.success(null)
+                }
+
+                "stopBlockingService" -> {
+                    AppBlockForegroundService.stop(this)
+                    result.success(null)
+                }
 
                 else -> result.notImplemented()
             }
@@ -123,6 +144,25 @@ class MainActivity : FlutterActivity() {
         return enabled.any {
             it.resolveInfo.serviceInfo.packageName == packageName &&
             it.resolveInfo.serviceInfo.name == AppBlockAccessibilityService::class.java.name
+        }
+    }
+
+    private fun hasBatteryExemption(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryExemption() {
+        if (hasBatteryExemption()) return
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Fall back to the battery-optimisation list if the direct dialog is unavailable.
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
 

@@ -16,7 +16,16 @@
 
     <!-- Network (needed when backend is connected) -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Foreground service to keep monitoring alive -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Runtime notification permission (Android 13+) for the foreground-service notification -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Battery optimisation exemption so the service survives Doze / OEM killers -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:label="app_block_test"
@@ -54,6 +63,16 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Foreground service: keeps the blocking engine alive in the background -->
+        <service
+            android:name=".AppBlockForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="App blocking enforcement keeps the foreground-app monitor alive so blocked apps stay blocked." />
         </service>
 
         <meta-data

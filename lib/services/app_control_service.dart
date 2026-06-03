@@ -45,6 +45,25 @@ class AppControlService {
     return result?.cast<String>() ?? [];
   }
 
+  // Android only — battery optimisation exemption (PowerManager.isIgnoringBatteryOptimizations)
+  static Future<bool> hasBatteryExemption() async {
+    return await _channel.invokeMethod<bool>('hasBatteryExemption') ?? false;
+  }
+
+  // Android only — fires ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS system dialog
+  static Future<void> requestBatteryExemption() async {
+    await _channel.invokeMethod('requestBatteryExemption');
+  }
+
+  // Android only — starts/stops the foreground service that keeps monitoring alive
+  static Future<void> startBlockingService() async {
+    await _channel.invokeMethod('startBlockingService');
+  }
+
+  static Future<void> stopBlockingService() async {
+    await _channel.invokeMethod('stopBlockingService');
+  }
+
   // iOS only — shows FamilyActivityPicker
   static Future<bool> requestFamilyControlsAuth() async {
     return await _channel.invokeMethod<bool>('requestFamilyControlsAuth') ??
