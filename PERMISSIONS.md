@@ -1,7 +1,13 @@
 # App Permissions Guide
 
-This app uses three special Android permissions that cannot be granted via a standard runtime dialog.
-Each requires the user to navigate to Settings manually — or via ADB for development/testing.
+This app uses several special Android permissions, most of which cannot be granted via a standard
+runtime dialog. Each requires the user to navigate to Settings manually — or via ADB for
+development/testing.
+
+> **Scope:** This document covers the **Android** detection-via-Accessibility architecture
+> (Accessibility Service detects the foreground app → overlay shows the block screen, with Usage
+> Stats as display-only). For iOS, blocking goes through Apple's Screen Time API
+> (FamilyControls authorization + ManagedSettings shielding) and is documented separately.
 
 ---
 
@@ -73,6 +79,12 @@ adb shell settings get secure enabled_accessibility_services
 - The service persists across reboots once enabled.
 - Uninstalling the app automatically removes the service registration.
 
+**Detection caveat (timing):**
+- Relying solely on `TYPE_WINDOW_STATE_CHANGED` leaves a brief race window where the blocked
+  app can flash visible for a few hundred ms before the overlay is drawn. To minimise this,
+  keep the overlay-show path lightweight (pre-warm the overlay view, avoid heavy work in the
+  event handler) and consider supplementing with a short `UsageStatsManager` poll on resume.
+
 ---
 
 ## 3. Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)
@@ -93,32 +105,147 @@ screen must appear **over** the blocked app. Without this permission the overlay
 **Notes:**
 - Checked via `Settings.canDrawOverlays(context)` on Android.
 - Tapping Grant in the app opens the system settings page directly for this app.
-- On Android 12+ the permission is auto-revoked if the app is unused for months.
+- On Android 12+ the permission is auto-revoked if the app is unused for months
+  (see **Re-validating permissions on resume** below).
+
+---
+
+## 4. Post Notifications (`POST_NOTIFICATIONS`)
+
+**What it does:** Allows the app to display notifications, including the persistent
+foreground-service notification used to keep monitoring alive.
+
+**Why it's needed:** On Android 13 (API 33)+ this is a **runtime** permission. The blocking
+engine typically runs a foreground service, which is legally required to show an ongoing
+notification. Without the grant, the notification is suppressed and the service is more
+likely to be deprioritised or killed by the system.
+
+**How to grant:**
+
+| Method | Steps |
+|--------|-------|
+| Standard Android (13+) | Standard runtime dialog on first request, or Settings → Apps → App Blocker → Notifications → Allow |
+| ADB (dev/testing) | `adb shell pm grant com.example.app_block_test android.permission.POST_NOTIFICATIONS` |
+
+**Notes:**
+- Unlike permissions 1–3, this **can** be requested via a standard runtime dialog.
+- Only required on Android 13+; older versions grant it implicitly.
+
+---
+
+## 5. Battery Optimisation Exemption (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`)
+
+**What it does:** Removes the app from Doze / battery-optimisation restrictions so the
+foreground service and Accessibility Service are not killed in the background.
+
+**Why it's needed:** On stock Android, an optimised app can have its background work throttled
+or its service terminated, which silently stops blocking. This affects all OEMs, not just MIUI.
+
+**How to grant:**
+
+| Method | Steps |
+|--------|-------|
+| Standard Android | Settings → Apps → App Blocker → Battery → Unrestricted (or "Don't optimise") |
+| In-app prompt | Fire the `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` intent to show the system dialog directly |
+| Verify | `PowerManager.isIgnoringBatteryOptimizations(packageName)` |
+
+> See the **MIUI-Specific Notes** section for additional per-OEM autostart and battery
+> requirements (Xiaomi, Huawei, Oppo, Samsung), which go beyond this standard flow.
+
+---
+
+## Re-validating permissions on resume
+
+Checking permissions only at launch is **not sufficient**. Any of the special grants can be
+revoked silently while the app is in the background:
+
+- Android 12+ auto-revokes `SYSTEM_ALERT_WINDOW` for apps unused for months.
+- OEM security apps / battery managers can disable the Accessibility Service.
+- The user can toggle any grant off in Settings at any time.
+
+**Required behaviour:**
+1. Re-check **all** permissions on every app foreground/resume (lifecycle `onResume`).
+2. If any grant was lost, surface a clear "blocking is currently inactive" state.
+3. Route the user back through the specific repair flow for the missing grant.
+
+This single pattern accounts for the majority of "the app stopped working" reports.
 
 ---
 
 ## Permission Flow Summary
 
 ```
-App launch
+App launch / resume
     │
     ▼
-Check all 3 permissions
+Check all permissions  ◄────────────── re-run on every onResume
     │
-    ├─ Usage Stats ──────────────────────────► Track app time
+    ├─ Usage Stats ──────────────────────────► Track app time (display only)
+    │
+    ├─ Notifications (13+) ───────────────────► Foreground-service notification
+    │
+    ├─ Battery exemption ─────────────────────► Service survives Doze / OEM killers
     │
     ├─ Accessibility Service ────────────────► Detect blocked app in foreground
     │                                               │
     │                                               ▼
     │                                         Overlay Permission ──► Show block screen
     │
-    └─ All 3 granted → full blocking works
+    └─ Accessibility + Overlay granted → blocking works
 ```
 
 ## Blocking works WITHOUT Usage Stats
 
 Usage Stats permission is only needed to **display** how long each app was used.
 Blocking itself only needs Accessibility Service + Overlay permission.
+(Notification and battery-exemption grants are not strictly required for a single blocking
+event, but without them the service is far more likely to be killed before it can act.)
+
+---
+
+## Anti-tamper considerations
+
+A consumer app cannot make blocking truly unbreakable (that requires device-owner / enterprise
+provisioning). Design the friction model with these limits in mind:
+
+- **Force-stop** kills the Accessibility Service until the app is next opened. There is no
+  reliable way to auto-restart from a force-stopped state; the service re-binds on next launch
+  and on reboot.
+- **Clock changes** can defeat schedule/limit logic — validate against elapsed/monotonic time
+  where possible rather than wall-clock alone.
+- **Permission revocation** should trigger the resume-validator above and re-assert state.
+- **Uninstall** removes all enforcement; this is an accepted limitation for consumer apps.
+
+---
+
+## Google Play Store compliance
+
+> **This is the single biggest risk to shipping.** An Accessibility-based blocker that grants
+> and works perfectly on-device can still be rejected or removed if the Play listing isn't
+> compliant. Handle this **before** submission, not after.
+
+1. **Permission Declaration Form (mandatory).** Any app targeting Android 12+ that uses the
+   `AccessibilityService` API must complete the Play Console Permission Declaration Form and
+   receive approval. The declaration must clearly state the blocking/wellbeing purpose.
+
+2. **`isAccessibilityTool` flag.** Setting `isAccessibilityTool="true"` in the service metadata
+   exempts the app from the prominent-disclosure requirement — but this flag is **only** for
+   tools that genuinely help people with disabilities. Do **not** set it purely to bypass
+   disclosure for a focus/wellbeing app; doing so risks rejection.
+
+3. **Rule-based automation only.** Play policy prohibits the Accessibility API from being used
+   to autonomously initiate/plan/execute actions, but permits deterministic, human-defined
+   rules ("if blocked app opens, show overlay"). A blocker qualifies as rule-based — keep it
+   that way and describe it as such.
+
+4. **Advanced Protection Mode / newer Android (2026).** When a user enables Advanced Protection
+   Mode (and on newer Android releases generally), the system can block non-accessibility apps
+   from the Accessibility API and revoke already-granted access. Plan for this: detect when the
+   service is disabled by the system and consider a `UsageStatsManager`-polling fallback for
+   detection so the app degrades gracefully instead of silently failing.
+
+5. **Prominent disclosure & privacy policy.** Disclose the data accessed (foreground app names)
+   and why, both in-app on first run and in the store listing / privacy policy.
 
 ---
 
@@ -137,3 +264,6 @@ MIUI (Xiaomi) and HyperOS have additional security layers:
 
 4. **MIUI Security app** may override the accessibility setting. Check:
    Security app → Permissions → Accessibility → App Blocker → Allow
+
+> Other aggressive OEMs (Huawei, Oppo/ColorOS, Vivo, Samsung) have equivalent autostart and
+> battery-manager screens. See dontkillmyapp.com for current per-OEM steps.
