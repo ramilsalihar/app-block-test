@@ -16,16 +16,15 @@ class _HomeScreenState extends State<HomeScreen>
   late final TabController _tabController;
 
   bool _hasUsagePerm = false;
-  bool _hasAccessibilityPerm = false;
+  bool _isServiceRunning = false;
   bool _hasOverlayPerm = false;
   bool _hasNotificationPerm = false;
-  bool _hasBatteryExemption = false;
   List<AppInfo> _installedApps = [];
   List<String> _blockedApps = [];
   bool _loading = false;
 
-  // Blocking only works when the detector (Accessibility) and the overlay are both granted.
-  bool get _blockingActive => _hasAccessibilityPerm && _hasOverlayPerm;
+  // Blocking is active when service is running (it needs usage + overlay internally).
+  bool get _blockingActive => _isServiceRunning;
 
   @override
   void initState() {
@@ -52,46 +51,43 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _checkPermissions() async {
     final hasUsage = await AppControlService.hasUsageStatsPermission();
-    final hasA11y = await AppControlService.hasAccessibilityPermission();
+    final isRunning = Platform.isAndroid
+        ? await AppControlService.isBlockServiceRunning()
+        : false;
     final hasOverlay = Platform.isAndroid
         ? await Permission.systemAlertWindow.isGranted
         : true;
     final hasNotification = Platform.isAndroid
         ? await Permission.notification.isGranted
         : true;
-    final hasBattery = Platform.isAndroid
-        ? await AppControlService.hasBatteryExemption()
-        : true;
     final blocked = await AppControlService.getBlockedApps();
     if (!mounted) return;
     setState(() {
       _hasUsagePerm = hasUsage;
-      _hasAccessibilityPerm = hasA11y;
+      _isServiceRunning = isRunning;
       _hasOverlayPerm = hasOverlay;
       _hasNotificationPerm = hasNotification;
-      _hasBatteryExemption = hasBattery;
       _blockedApps = blocked;
     });
     await _syncBlockingService();
   }
 
-  // Keep the foreground service running only while blocking is actually possible.
+  // Auto-start service when both prerequisites are met; stop when they're revoked.
   Future<void> _syncBlockingService() async {
     if (!Platform.isAndroid) return;
-    if (_blockingActive) {
-      await AppControlService.startBlockingService();
-    } else {
-      await AppControlService.stopBlockingService();
+    final canBlock = _hasUsagePerm && _hasOverlayPerm;
+    if (canBlock && !_isServiceRunning) {
+      await AppControlService.startBlockService();
+      if (mounted) setState(() => _isServiceRunning = true);
+    } else if (!canBlock && _isServiceRunning) {
+      await AppControlService.stopBlockService();
+      if (mounted) setState(() => _isServiceRunning = false);
     }
   }
 
   Future<void> _requestNotificationPermission() async {
     await Permission.notification.request();
     await _checkPermissions();
-  }
-
-  Future<void> _requestBatteryExemption() async {
-    await AppControlService.requestBatteryExemption();
   }
 
   Future<void> _loadInstalledApps() async {
@@ -146,14 +142,20 @@ class _HomeScreenState extends State<HomeScreen>
         children: [
           _PermissionsTab(
             hasUsagePerm: _hasUsagePerm,
-            hasAccessibilityPerm: _hasAccessibilityPerm,
+            isServiceRunning: _isServiceRunning,
             hasOverlayPerm: _hasOverlayPerm,
             hasNotificationPerm: _hasNotificationPerm,
-            hasBatteryExemption: _hasBatteryExemption,
             blockingActive: _blockingActive,
             onRefresh: _checkPermissions,
             onRequestNotification: _requestNotificationPermission,
-            onRequestBattery: _requestBatteryExemption,
+            onToggleService: () async {
+              if (_isServiceRunning) {
+                await AppControlService.stopBlockService();
+              } else {
+                await AppControlService.startBlockService();
+              }
+              await _checkPermissions();
+            },
           ),
           _AppsTab(
             apps: _installedApps,
@@ -176,29 +178,28 @@ class _HomeScreenState extends State<HomeScreen>
 
 class _PermissionsTab extends StatelessWidget {
   final bool hasUsagePerm;
-  final bool hasAccessibilityPerm;
+  final bool isServiceRunning;
   final bool hasOverlayPerm;
   final bool hasNotificationPerm;
-  final bool hasBatteryExemption;
   final bool blockingActive;
   final VoidCallback onRefresh;
   final Future<void> Function() onRequestNotification;
-  final Future<void> Function() onRequestBattery;
+  final Future<void> Function() onToggleService;
 
   const _PermissionsTab({
     required this.hasUsagePerm,
-    required this.hasAccessibilityPerm,
+    required this.isServiceRunning,
     required this.hasOverlayPerm,
     required this.hasNotificationPerm,
-    required this.hasBatteryExemption,
     required this.blockingActive,
     required this.onRefresh,
     required this.onRequestNotification,
-    required this.onRequestBattery,
+    required this.onToggleService,
   });
 
   @override
   Widget build(BuildContext context) {
+    final prereqsMet = hasUsagePerm && hasOverlayPerm;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -217,13 +218,6 @@ class _PermissionsTab extends StatelessWidget {
         if (Platform.isAndroid) ...[
           const SizedBox(height: 12),
           _PermissionTile(
-            title: 'Accessibility Service',
-            subtitle: 'Detects foreground app — required for blocking',
-            granted: hasAccessibilityPerm,
-            onRequest: AppControlService.openAccessibilitySettings,
-          ),
-          const SizedBox(height: 12),
-          _PermissionTile(
             title: 'Display Over Other Apps',
             subtitle: 'Required to show the block screen on top of apps',
             granted: hasOverlayPerm,
@@ -237,11 +231,30 @@ class _PermissionsTab extends StatelessWidget {
             onRequest: onRequestNotification,
           ),
           const SizedBox(height: 12),
-          _PermissionTile(
-            title: 'Ignore Battery Optimisation',
-            subtitle: 'Stops the system from killing the blocking service',
-            granted: hasBatteryExemption,
-            onRequest: onRequestBattery,
+          // Service control — replaces Accessibility Service
+          Card(
+            child: ListTile(
+              leading: Icon(
+                isServiceRunning ? Icons.check_circle : Icons.radio_button_unchecked,
+                color: isServiceRunning ? Colors.green : Colors.grey,
+                size: 32,
+              ),
+              title: const Text('Block Service'),
+              subtitle: Text(
+                isServiceRunning
+                    ? 'Running — polling foreground app every 500ms'
+                    : prereqsMet
+                        ? 'Ready to start'
+                        : 'Grant Usage Stats and Overlay first',
+              ),
+              trailing: FilledButton(
+                onPressed: prereqsMet || isServiceRunning ? onToggleService : null,
+                style: isServiceRunning
+                    ? FilledButton.styleFrom(backgroundColor: Colors.red)
+                    : null,
+                child: Text(isServiceRunning ? 'Stop' : 'Start'),
+              ),
+            ),
           ),
         ],
         if (Platform.isIOS) ...[
@@ -327,8 +340,8 @@ class _BlockingStatusBanner extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     active
-                        ? 'Accessibility and overlay are granted. Blocked apps will be stopped.'
-                        : 'Grant Accessibility Service and Display Over Other Apps below to enable blocking.',
+                        ? 'Block service is running. Blocked apps will be stopped.'
+                        : 'Grant Usage Stats and Overlay, then tap Start on the Block Service below.',
                     style: const TextStyle(fontSize: 13),
                   ),
                 ],

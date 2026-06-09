@@ -1,19 +1,15 @@
 package com.example.app_block_test
 
-import android.annotation.SuppressLint
 import android.app.AppOpsManager
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.app.usage.UsageStatsManager
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -45,40 +41,26 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
 
-                "hasAccessibilityPermission" ->
-                    result.success(hasAccessibilityPermission())
+                "isBlockServiceRunning" ->
+                    result.success(isBlockServiceRunning())
 
-                "openAccessibilitySettings" -> {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                "startBlockService" -> {
+                    AppBlockForegroundService.start(this)
+                    result.success(null)
+                }
+
+                "stopBlockService" -> {
+                    AppBlockForegroundService.stop(this)
                     result.success(null)
                 }
 
                 "setBlockedApps" -> {
-                    val packages = call.argument<List<String>>("packages")
-                        ?: emptyList()
+                    val packages = call.argument<List<String>>("packages") ?: emptyList()
                     setBlockedApps(packages)
                     result.success(null)
                 }
 
                 "getBlockedApps" -> result.success(getBlockedApps())
-
-                "hasBatteryExemption" ->
-                    result.success(hasBatteryExemption())
-
-                "requestBatteryExemption" -> {
-                    requestBatteryExemption()
-                    result.success(null)
-                }
-
-                "startBlockingService" -> {
-                    AppBlockForegroundService.start(this)
-                    result.success(null)
-                }
-
-                "stopBlockingService" -> {
-                    AppBlockForegroundService.stop(this)
-                    result.success(null)
-                }
 
                 else -> result.notImplemented()
             }
@@ -106,11 +88,7 @@ class MainActivity : FlutterActivity() {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val endTime = System.currentTimeMillis()
         val startTime = endTime - days * 24L * 60 * 60 * 1000
-        val stats = usm.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            startTime,
-            endTime
-        )
+        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startTime, endTime)
         val map = stats
             .filter { it.totalTimeInForeground > 0 }
             .associate { it.packageName to it.totalTimeInForeground }
@@ -121,48 +99,22 @@ class MainActivity : FlutterActivity() {
         val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             appOps.unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                packageName
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
             )
         } else {
             @Suppress("DEPRECATION")
             appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                packageName
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
             )
         }
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun hasAccessibilityPermission(): Boolean {
-        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-        val enabled = am.getEnabledAccessibilityServiceList(
-            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
-        )
-        return enabled.any {
-            it.resolveInfo.serviceInfo.packageName == packageName &&
-            it.resolveInfo.serviceInfo.name == AppBlockAccessibilityService::class.java.name
-        }
-    }
-
-    private fun hasBatteryExemption(): Boolean {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        return pm.isIgnoringBatteryOptimizations(packageName)
-    }
-
-    @SuppressLint("BatteryLife")
-    private fun requestBatteryExemption() {
-        if (hasBatteryExemption()) return
-        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:$packageName")
-        }
-        try {
-            startActivity(intent)
-        } catch (_: Exception) {
-            // Fall back to the battery-optimisation list if the direct dialog is unavailable.
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    @Suppress("DEPRECATION")
+    private fun isBlockServiceRunning(): Boolean {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return am.getRunningServices(Int.MAX_VALUE).any {
+            it.service.className == AppBlockForegroundService::class.java.name
         }
     }
 
@@ -174,7 +126,6 @@ class MainActivity : FlutterActivity() {
 
     private fun getBlockedApps(): List<String> {
         val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
-        return prefs.getStringSet("blocked_packages", emptySet())?.toList()
-            ?: emptyList()
+        return prefs.getStringSet("blocked_packages", emptySet())?.toList() ?: emptyList()
     }
 }

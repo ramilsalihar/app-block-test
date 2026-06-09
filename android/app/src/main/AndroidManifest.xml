@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Read app usage statistics (user must grant in Settings > Special App Access) -->
+    <!-- Read app usage statistics (user must grant in Settings > Special App Access > Usage Access) -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
@@ -14,21 +14,18 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- Foreground service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- Notifications (required on Android 13+ for the foreground service notification) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Network (needed when backend is connected) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Foreground service to keep monitoring alive -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-
-    <!-- Runtime notification permission (Android 13+) for the foreground-service notification -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Battery optimisation exemption so the service survives Doze / OEM killers -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
     <application
-        android:label="app_block_test"
+        android:label="@string/app_name"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 
@@ -50,30 +47,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Accessibility service: detects foreground app and shows block overlay -->
-        <service
-            android:name=".AppBlockAccessibilityService"
-            android:label="@string/app_name"
-            android:description="@string/accessibility_service_description"
-            android:exported="true"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibility.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!-- Foreground service: keeps the blocking engine alive in the background -->
+        <!-- Foreground service: polls UsageStats every 500ms and shows block overlay -->
         <service
             android:name=".AppBlockForegroundService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="App blocking enforcement keeps the foreground-app monitor alive so blocked apps stay blocked." />
-        </service>
+            android:foregroundServiceType="dataSync" />
 
         <meta-data
             android:name="flutterEmbedding"

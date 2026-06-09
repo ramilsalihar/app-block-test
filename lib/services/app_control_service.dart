@@ -27,13 +27,16 @@ class AppControlService {
     await _channel.invokeMethod('openUsageAccessSettings');
   }
 
-  static Future<bool> hasAccessibilityPermission() async {
-    return await _channel.invokeMethod<bool>('hasAccessibilityPermission') ??
-        false;
+  static Future<bool> isBlockServiceRunning() async {
+    return await _channel.invokeMethod<bool>('isBlockServiceRunning') ?? false;
   }
 
-  static Future<void> openAccessibilitySettings() async {
-    await _channel.invokeMethod('openAccessibilitySettings');
+  static Future<void> startBlockService() async {
+    await _channel.invokeMethod('startBlockService');
+  }
+
+  static Future<void> stopBlockService() async {
+    await _channel.invokeMethod('stopBlockService');
   }
 
   static Future<void> setBlockedApps(List<String> packageNames) async {
