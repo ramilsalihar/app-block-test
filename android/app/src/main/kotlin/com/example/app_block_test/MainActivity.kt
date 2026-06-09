@@ -62,6 +62,29 @@ class MainActivity : FlutterActivity() {
 
                 "getBlockedApps" -> result.success(getBlockedApps())
 
+                "setAppLimit" -> {
+                    val pkg = call.argument<String>("packageName")
+                    val limitMs = call.argument<Number>("limitMs")?.toLong()
+                    if (pkg == null || limitMs == null) {
+                        result.error("MISSING_ARG", "packageName and limitMs required", null)
+                    } else {
+                        setAppLimit(pkg, limitMs)
+                        result.success(null)
+                    }
+                }
+
+                "removeAppLimit" -> {
+                    val pkg = call.argument<String>("packageName")
+                    if (pkg == null) {
+                        result.error("MISSING_ARG", "packageName required", null)
+                    } else {
+                        removeAppLimit(pkg)
+                        result.success(null)
+                    }
+                }
+
+                "getAppLimits" -> result.success(getAppLimits())
+
                 else -> result.notImplemented()
             }
         }
@@ -127,5 +150,39 @@ class MainActivity : FlutterActivity() {
     private fun getBlockedApps(): List<String> {
         val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
         return prefs.getStringSet("blocked_packages", emptySet())?.toList() ?: emptyList()
+    }
+
+    private fun setAppLimit(packageName: String, limitMs: Long) {
+        val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putLong("limit_$packageName", limitMs)
+            .putLong("limitStart_$packageName", System.currentTimeMillis())
+            .apply()
+        sendBroadcast(Intent("com.example.app_block_test.UPDATE_BLOCKED_APPS"))
+    }
+
+    private fun removeAppLimit(packageName: String) {
+        val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove("limit_$packageName")
+            .remove("limitStart_$packageName")
+            .apply()
+        sendBroadcast(Intent("com.example.app_block_test.UPDATE_BLOCKED_APPS"))
+    }
+
+    private fun getAppLimits(): Map<String, Long> {
+        val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
+        return prefs.all
+            .filter { it.key.startsWith("limit_") }
+            .mapNotNull { (key, value) ->
+                val longVal: Long? = when (value) {
+                    is Long -> value
+                    is Int -> value.toLong()
+                    is Number -> value.toLong()
+                    else -> null
+                }
+                longVal?.let { key.removePrefix("limit_") to it }
+            }
+            .toMap()
     }
 }

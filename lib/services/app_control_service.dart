@@ -78,4 +78,20 @@ class AppControlService {
     final result = await _channel.invokeMethod<List>('showActivityPicker');
     return result?.cast<String>() ?? [];
   }
+
+  static Future<void> setAppLimit(String packageName, int limitMs) async {
+    await _channel.invokeMethod('setAppLimit', {
+      'packageName': packageName,
+      'limitMs': limitMs,
+    });
+  }
+
+  static Future<void> removeAppLimit(String packageName) async {
+    await _channel.invokeMethod('removeAppLimit', {'packageName': packageName});
+  }
+
+  static Future<Map<String, int>> getAppLimits() async {
+    final result = await _channel.invokeMethod<Map>('getAppLimits');
+    return result?.map((k, v) => MapEntry(k as String, (v as num).toInt())) ?? {};
+  }
 }

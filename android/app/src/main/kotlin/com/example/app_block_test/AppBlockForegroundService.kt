@@ -51,13 +51,26 @@ class AppBlockForegroundService : Service() {
     }
 
     private var blockedPackages = setOf<String>()
+    private var appLimits = mapOf<String, Long>()
+    private var appLimitStarts = mapOf<String, Long>()
     private var overlayView: LinearLayout? = null
     private var windowManager: WindowManager? = null
     private val handler = Handler(Looper.getMainLooper())
     private var currentOverlayPackage: String? = null
 
     private val updateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) = loadBlockedApps()
+        override fun onReceive(context: Context?, intent: Intent?) {
+            loadBlockedApps()
+            loadLimits()
+            // If the overlay is showing and the target is no longer blocked, dismiss it immediately
+            currentOverlayPackage?.let { pkg ->
+                val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+                if (!isEffectivelyBlocked(usm, pkg, System.currentTimeMillis())) {
+                    currentOverlayPackage = null
+                    removeBlockOverlay()
+                }
+            }
+        }
     }
 
     private val pollRunnable = object : Runnable {
@@ -78,6 +91,7 @@ class AppBlockForegroundService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         loadBlockedApps()
+        loadLimits()
         registerUpdateReceiver()
         handler.post(pollRunnable)
     }
@@ -88,23 +102,34 @@ class AppBlockForegroundService : Service() {
     private fun checkForeground() {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        val events = usm.queryEvents(now - 2000L, now)
 
+        // Detect latest foreground app from recent events
+        val recentEvents = usm.queryEvents(now - 2000L, now)
         var latestForeground: String? = null
         val ev = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev)
+        while (recentEvents.hasNextEvent()) {
+            recentEvents.getNextEvent(ev)
             if (ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
                 latestForeground = ev.packageName
             }
         }
 
-        latestForeground ?: return
+        if (latestForeground == null) {
+            // No foreground change detected — if overlay is showing, check if it's still needed
+            currentOverlayPackage?.let { pkg ->
+                if (!isEffectivelyBlocked(usm, pkg, now)) {
+                    currentOverlayPackage = null
+                    removeBlockOverlay()
+                }
+            }
+            return
+        }
 
-        if (latestForeground in blockedPackages) {
+        if (isEffectivelyBlocked(usm, latestForeground, now)) {
             if (currentOverlayPackage != latestForeground) {
                 currentOverlayPackage = latestForeground
-                showBlockOverlay(latestForeground)
+                val isTimeLimit = latestForeground !in blockedPackages
+                showBlockOverlay(latestForeground, isTimeLimitReached = isTimeLimit)
             }
         } else {
             if (currentOverlayPackage != null) {
@@ -114,13 +139,80 @@ class AppBlockForegroundService : Service() {
         }
     }
 
+    private fun isEffectivelyBlocked(usm: UsageStatsManager, pkg: String, now: Long): Boolean {
+        if (pkg in blockedPackages) return true
+        val limitMs = appLimits[pkg] ?: return false
+        val startOfDay = getStartOfDay()
+        val limitSetAt = appLimitStarts[pkg] ?: 0L
+        val measureFrom = if (limitSetAt > startOfDay) limitSetAt else startOfDay
+        return computeUsageMs(usm, pkg, measureFrom, now) >= limitMs
+    }
+
+    private fun computeUsageMs(
+        usm: UsageStatsManager,
+        packageName: String,
+        since: Long,
+        now: Long
+    ): Long {
+        val events = usm.queryEvents(since, now)
+        val ev = UsageEvents.Event()
+        var totalMs = 0L
+        var lastFgTime = -1L
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            if (ev.packageName != packageName) continue
+            when (ev.eventType) {
+                UsageEvents.Event.MOVE_TO_FOREGROUND -> lastFgTime = ev.timeStamp
+                UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                    if (lastFgTime >= 0) {
+                        totalMs += ev.timeStamp - lastFgTime
+                        lastFgTime = -1
+                    }
+                }
+            }
+        }
+        // App currently in foreground — count current session
+        if (lastFgTime >= 0) totalMs += now - lastFgTime
+        return totalMs
+    }
+
+    private fun getStartOfDay(): Long {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
     private fun loadBlockedApps() {
         val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
         blockedPackages = prefs.getStringSet("blocked_packages", emptySet()) ?: emptySet()
-        if (blockedPackages.isEmpty()) removeBlockOverlay()
     }
 
-    private fun showBlockOverlay(packageName: String) {
+    private fun loadLimits() {
+        val prefs = getSharedPreferences("app_block", Context.MODE_PRIVATE)
+        fun toLong(value: Any?): Long? = when (value) {
+            is Long -> value
+            is Int -> value.toLong()
+            is Number -> value.toLong()
+            else -> null
+        }
+        appLimits = prefs.all
+            .filter { it.key.startsWith("limit_") && !it.key.startsWith("limitStart_") }
+            .mapNotNull { (key, value) ->
+                toLong(value)?.let { key.removePrefix("limit_") to it }
+            }
+            .toMap()
+        appLimitStarts = prefs.all
+            .filter { it.key.startsWith("limitStart_") }
+            .mapNotNull { (key, value) ->
+                toLong(value)?.let { key.removePrefix("limitStart_") to it }
+            }
+            .toMap()
+    }
+
+    private fun showBlockOverlay(packageName: String, isTimeLimitReached: Boolean = false) {
         if (overlayView != null) return
         if (!Settings.canDrawOverlays(this)) return
 
@@ -135,7 +227,7 @@ class AppBlockForegroundService : Service() {
         }
 
         TextView(this).apply {
-            text = "App Blocked"
+            text = if (isTimeLimitReached) "Time Limit Reached" else "App Blocked"
             setTextColor(Color.WHITE)
             textSize = 28f
             gravity = Gravity.CENTER
@@ -143,7 +235,7 @@ class AppBlockForegroundService : Service() {
         }
 
         TextView(this).apply {
-            text = packageName
+            text = if (isTimeLimitReached) "You've reached today's limit for this app." else packageName
             setTextColor(Color.LTGRAY)
             textSize = 14f
             gravity = Gravity.CENTER
